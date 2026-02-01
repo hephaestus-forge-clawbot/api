@@ -28,9 +28,20 @@ setInterval(() => {
 
 /**
  * Get rate limit key from request
+ * Parses Authorization header directly instead of relying on req.token
+ * to avoid middleware execution order issues (req.token is set by
+ * requireAuth, which may run after the rate limiter)
  */
 function getKey(req, limitType) {
-  const identifier = req.token || req.ip || 'anonymous';
+  const authHeader = req.headers.authorization;
+  let identifier;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    identifier = authHeader.substring(7);
+  } else {
+    identifier = req.ip || 'anonymous';
+  }
+
   return `rl:${limitType}:${identifier}`;
 }
 
