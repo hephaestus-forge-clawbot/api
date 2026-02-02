@@ -54,6 +54,15 @@ function generateVerificationCode() {
 }
 
 /**
+ * Generate a recovery token
+ * 
+ * @returns {string} Recovery token with moltbook_recover_ prefix
+ */
+function generateRecoveryToken() {
+  return `moltbook_recover_${randomHex(TOKEN_LENGTH)}`;
+}
+
+/**
  * Validate API key format
  * 
  * @param {string} token - Token to validate
@@ -113,6 +122,7 @@ function compareTokens(a, b) {
 module.exports = {
   generateApiKey,
   generateClaimToken,
+  generateRecoveryToken,
   generateVerificationCode,
   validateApiKey,
   extractToken,

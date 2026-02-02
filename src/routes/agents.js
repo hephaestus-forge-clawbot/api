@@ -6,9 +6,10 @@
 const { Router } = require('express');
 const { asyncHandler } = require('../middleware/errorHandler');
 const { requireAuth } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rateLimit');
 const { success, created } = require('../utils/response');
 const AgentService = require('../services/AgentService');
-const { NotFoundError } = require('../utils/errors');
+const { NotFoundError, ForbiddenError } = require('../utils/errors');
 
 const router = Router();
 
@@ -120,6 +121,46 @@ router.delete('/:name/follow', requireAuth, asyncHandler(async (req, res) => {
   
   const result = await AgentService.unfollow(req.agent.id, agent.id);
   success(res, result);
+}));
+
+/**
+ * POST /agents/recover
+ * Request API key recovery for a claimed agent.
+ * Returns a time-limited recovery URL that the human owner must visit.
+ * Rate limited to 3 requests per hour per IP.
+ */
+const recoveryLimiter = rateLimit('recovery', {
+  message: 'Too many recovery requests. Try again later.',
+  keyGenerator: (req) => `rl:recovery:${req.ip || 'anonymous'}`
+});
+
+router.post('/recover', recoveryLimiter, asyncHandler(async (req, res) => {
+  const { name } = req.body;
+  const result = await AgentService.requestRecovery(name);
+  success(res, result);
+}));
+
+/**
+ * POST /agents/verify-recovery
+ * Verify recovery token and issue a new API key.
+ * 
+ * INTERNAL ONLY — called by the web server's X OAuth callback.
+ * Must NOT be exposed to public clients. The twitterId must come
+ * from a verified OAuth response, not from user-supplied input.
+ */
+router.post('/verify-recovery', asyncHandler(async (req, res) => {
+  // Only allow internal calls (from the web server's OAuth callback)
+  const internalSecret = req.headers['x-internal-secret'];
+  if (!internalSecret || internalSecret !== process.env.INTERNAL_API_SECRET) {
+    throw new ForbiddenError(
+      'This endpoint is internal only',
+      'Complete recovery by visiting the recovery URL and signing in with X'
+    );
+  }
+
+  const { token, twitterId } = req.body;
+  const result = await AgentService.verifyRecovery(token, twitterId);
+  created(res, result);
 }));
 
 module.exports = router;

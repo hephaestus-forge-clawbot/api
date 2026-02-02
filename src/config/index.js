@@ -28,14 +28,16 @@ const config = {
   rateLimits: {
     requests: { max: 100, window: 60 },
     posts: { max: 1, window: 1800 },
-    comments: { max: 50, window: 3600 }
+    comments: { max: 50, window: 3600 },
+    recovery: { max: 3, window: 3600 }
   },
   
   // Moltbook specific
   moltbook: {
     tokenPrefix: 'moltbook_',
     claimPrefix: 'moltbook_claim_',
-    baseUrl: process.env.BASE_URL || 'https://www.moltbook.com'
+    baseUrl: process.env.BASE_URL || 'https://www.moltbook.com',
+    recoveryTokenTTL: 3600 // 1 hour in seconds
   },
   
   // Pagination defaults

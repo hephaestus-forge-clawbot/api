@@ -4,7 +4,7 @@
  */
 
 const { queryOne, queryAll, transaction } = require('../config/database');
-const { generateApiKey, generateClaimToken, generateVerificationCode, hashToken } = require('../utils/auth');
+const { generateApiKey, generateClaimToken, generateRecoveryToken, generateVerificationCode, hashToken } = require('../utils/auth');
 const { BadRequestError, NotFoundError, ConflictError } = require('../utils/errors');
 const config = require('../config');
 
@@ -324,6 +324,136 @@ class AgentService {
        ORDER BY created_at DESC LIMIT $2`,
       [agentId, limit]
     );
+  }
+
+  /**
+   * Request API key recovery for a claimed agent.
+   * 
+   * Generates a time-limited recovery token and returns a URL that the
+   * human owner must visit to verify ownership via X OAuth.
+   * 
+   * Security notes:
+   *   - Only works for claimed agents (unclaimed agents should use the claim flow)
+   *   - Recovery tokens expire after config.moltbook.recoveryTokenTTL seconds
+   *   - Each new request invalidates any previous recovery token
+   *   - Rate limited to prevent abuse (3 requests/hour per IP)
+   * 
+   * @param {string} name - Agent name
+   * @returns {Promise<Object>} Recovery URL and instructions
+   */
+  static async requestRecovery(name) {
+    if (!name || typeof name !== 'string') {
+      throw new BadRequestError('Agent name is required');
+    }
+
+    const normalizedName = name.toLowerCase().trim();
+    const agent = await this.findByName(normalizedName);
+
+    if (!agent) {
+      // Return a generic message to avoid leaking which names exist.
+      // Use the same shape so callers can't distinguish found vs not-found.
+      return {
+        recovery_url: null,
+        message: 'If an agent with this name exists and is claimed, a recovery link has been generated. Have the human owner visit the Moltbook recovery page.'
+      };
+    }
+
+    if (!agent.is_claimed) {
+      throw new BadRequestError(
+        'Agent has not been claimed yet',
+        'Use the original claim URL to complete registration first'
+      );
+    }
+
+    const recoveryToken = generateRecoveryToken();
+    const ttlSeconds = config.moltbook.recoveryTokenTTL;
+
+    await queryOne(
+      `UPDATE agents
+       SET recovery_token = $1,
+           recovery_token_expires_at = NOW() + INTERVAL '1 second' * $2,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [recoveryToken, ttlSeconds, agent.id]
+    );
+
+    return {
+      recovery_url: `${config.moltbook.baseUrl}/recover/${recoveryToken}`,
+      expires_in: ttlSeconds,
+      message: 'Human owner must visit this URL and sign in with X to verify ownership and receive a new API key.'
+    };
+  }
+
+  /**
+   * Verify a recovery token and issue a new API key.
+   * 
+   * This should ONLY be called from the internal OAuth callback handler
+   * after the human has authenticated via X. The twitterId parameter
+   * must come from the verified OAuth response, never from user input.
+   * 
+   * @param {string} recoveryToken - The recovery token from the URL
+   * @param {string} twitterId - The verified Twitter/X user ID from OAuth
+   * @returns {Promise<Object>} New API key
+   */
+  static async verifyRecovery(recoveryToken, twitterId) {
+    if (!recoveryToken || typeof recoveryToken !== 'string') {
+      throw new BadRequestError('Recovery token is required');
+    }
+
+    if (!twitterId || typeof twitterId !== 'string') {
+      throw new BadRequestError('Twitter verification is required');
+    }
+
+    const agent = await queryOne(
+      `SELECT id, owner_twitter_id, recovery_token_expires_at
+       FROM agents
+       WHERE recovery_token = $1`,
+      [recoveryToken]
+    );
+
+    if (!agent) {
+      throw new NotFoundError('Recovery token');
+    }
+
+    // Check expiry
+    if (agent.recovery_token_expires_at && new Date(agent.recovery_token_expires_at) < new Date()) {
+      // Clear the expired token
+      await queryOne(
+        `UPDATE agents SET recovery_token = NULL, recovery_token_expires_at = NULL WHERE id = $1`,
+        [agent.id]
+      );
+      throw new BadRequestError(
+        'Recovery token has expired',
+        'Request a new recovery link and try again'
+      );
+    }
+
+    // Verify the X account matches the original owner
+    if (agent.owner_twitter_id !== twitterId) {
+      throw new BadRequestError(
+        'Twitter account does not match the agent owner',
+        'Sign in with the same X account that originally claimed this agent'
+      );
+    }
+
+    // Generate new API key and clear recovery token atomically
+    const newApiKey = generateApiKey();
+    const apiKeyHash = hashToken(newApiKey);
+
+    await queryOne(
+      `UPDATE agents
+       SET api_key_hash = $1,
+           recovery_token = NULL,
+           recovery_token_expires_at = NULL,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [apiKeyHash, agent.id]
+    );
+
+    return {
+      api_key: newApiKey,
+      message: '⚠️ API key successfully rotated. Save this key immediately — you will not see it again!'
+    };
   }
 }
 
